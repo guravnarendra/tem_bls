@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bluesky Auto-Poster — Admin</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#0b1220;--card:#111c2e;--card2:#0e1727;--text:#e8eef7;--muted:#93a3b8;--line:#223349;--accent:#4f8cff;--green:#22c55e;--red:#ef4444;--amber:#f59e0b}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{position:sticky;top:0;background:#0d1626;border-bottom:1px solid var(--line);padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;z-index:5}
+header h1{font-size:18px;margin:0}
+.pill{padding:5px 12px;border-radius:999px;font-weight:700;font-size:13px;background:#334155}
+.pill.running{background:var(--green);color:#04120a}
+.pill.error{background:var(--red);color:#fff}
+.pill.stopped{background:#475569;color:#fff}
+.spacer{flex:1}
+button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 14px;font-weight:700;cursor:pointer}
+button.ghost{background:#1e293b;color:var(--text)}
+button.danger{background:var(--red)}
+button:disabled{opacity:.5;cursor:not-allowed}
+main{max-width:1080px;margin:0 auto;padding:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:16px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.card h3{margin:0 0 6px;font-size:13px;color:var(--muted);font-weight:600}
+.card .big{font-size:26px;font-weight:800}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}
+section h2{margin:0 0 12px;font-size:16px}
+.muted{color:var(--muted);font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+input,textarea,select{width:100%;background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:9px 10px;font:inherit}
+textarea{min-height:90px;resize:vertical}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+td img{width:64px;height:64px;object-fit:cover;border-radius:8px}
+.logs{max-height:320px;overflow:auto;font-family:ui-monospace,monospace;font-size:12px}
+.logs div{padding:6px 4px;border-bottom:1px solid var(--line)}
+.logs .error{color:#fca5a5}.logs .warning{color:#fcd34d}.logs .info{color:#bfdbfe}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+.gallery figure{margin:0;background:var(--card2);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.gallery img{width:100%;height:110px;object-fit:cover;display:block}
+.gallery figcaption{padding:6px;font-size:11px;color:var(--muted);word-break:break-all}
+.gallery figcaption button{padding:4px 8px;font-size:11px;margin-top:4px}
+#loginScreen{max-width:420px;margin:80px auto;padding:24px}
+#appScreen{display:none}
+pre{white-space:pre-wrap;word-break:break-word;background:var(--card2);padding:10px;border-radius:8px;font-size:13px}
+@media(max-width:640px){.card .big{font-size:20px}table{font-size:12px}}
+</style>
+</head>
+<body>
+<div id="loginScreen" class="card">
+  <h1>Bluesky Auto-Poster</h1>
+  <p class="muted">Enter your admin master key (Railway env <code>ADMIN_MASTER_KEY</code>).</p>
+  <label for="loginKey">Admin key</label>
+  <input id="loginKey" type="password" autocomplete="current-password">
+  <div class="row" style="margin-top:12px"><button id="loginBtn">Login</button></div>
+  <p id="loginErr" class="muted" style="color:#fca5a5"></p>
+</div>
+
+<div id="appScreen">
+<header>
+  <h1>🦋 Bluesky Auto-Poster</h1>
+  <span id="statusPill" class="pill stopped">Stopped</span>
+  <span id="stepText" class="muted"></span>
+  <span class="spacer"></span>
+  <button id="startBtn">▶ Start</button>
+  <button id="stopBtn" class="danger">■ Stop</button>
+  <button id="logoutBtn" class="ghost">Logout</button>
+</header>
+<main>
+  <div class="grid">
+    <div class="card"><h3>Total posts</h3><div class="big" id="statTotal">0</div></div>
+    <div class="card"><h3>Success</h3><div class="big" id="statOk" style="color:var(--green)">0</div></div>
+    <div class="card"><h3>Failed</h3><div class="big" id="statFail" style="color:var(--red)">0</div></div>
+    <div class="card"><h3>Images</h3><div class="big" id="statImages">0</div></div>
+    <div class="card"><h3>Posts today</h3><div class="big" id="statToday">0</div></div>
+    <div class="card"><h3>Next post</h3><div class="big" id="statNext" style="font-size:15px">—</div></div>
+  </div>
+  <p class="muted" id="statusLine"></p>
+
+  <section>
+    <h2>🧪 Test</h2>
+    <div class="row">
+      <button id="testLlmBtn" class="ghost">Test LLM</button>
+      <button id="testBskyBtn" class="ghost">Test Bluesky Login</button>
+      <button id="dryRunBtn" class="ghost">Dry-run (no post)</button>
+    </div>
+    <pre id="testOut" style="display:none"></pre>
+  </section>
+
+  <section>
+    <h2>🖼️ Images — upload 10–15, one random image per post</h2>
+    <div class="row">
+      <input id="imgInput" type="file" accept="image/*" multiple style="flex:1">
+      <button id="uploadBtn">Upload</button>
+    </div>
+    <p class="muted">Deck: images are shuffled, no repeat until all are used, then reshuffled. <span id="deckInfo"></span></p>
+    <div class="gallery" id="gallery"></div>
+  </section>
+
+  <section>
+    <h2>📋 Recent posts</h2>
+    <table><thead><tr><th>Time</th><th>Text</th><th>Image</th><th>Status</th><th>Link</th></tr></thead>
+    <tbody id="postsBody"><tr><td colspan="5" class="muted">No posts yet.</td></tr></tbody></table>
+  </section>
+
+  <section>
+    <h2>📜 Live logs</h2>
+    <div class="logs" id="logs"></div>
+  </section>
+
+  <section>
+    <h2>⚙️ Settings</h2>
+    <form id="settingsForm">
+      <label for="f_handle">Bluesky handle (e.g. you.bsky.social)</label>
+      <input id="f_handle" name="bluesky_handle">
+      <label for="f_pass">Bluesky App Password (Settings → Privacy and security → App passwords)</label>
+      <input id="f_pass" name="bluesky_app_password" type="password" placeholder="•••• — leave as-is to keep saved value">
+      <label for="f_pds">PDS URL</label>
+      <input id="f_pds" name="pds_url">
+      <label for="f_llmbase">LLM base URL</label>
+      <input id="f_llmbase" name="llm_base_url">
+      <label for="f_llmmodel">LLM model</label>
+      <input id="f_llmmodel" name="llm_model">
+      <label for="f_llmkey">LLM API key</label>
+      <input id="f_llmkey" name="llm_api_key" type="password" placeholder="•••• — leave as-is to keep saved value">
+      <label for="f_blog">Blog URL (optional — appended only if caption + link ≤ 290 chars)</label>
+      <input id="f_blog" name="blog_url">
+      <label for="f_niche">Niche</label>
+      <input id="f_niche" name="niche">
+      <label for="f_topics">Topics (one per line — LLM picks one at random each cycle)</label>
+      <textarea id="f_topics" name="topics"></textarea>
+      <label for="f_prompt">Prompt template (use {niche})</label>
+      <textarea id="f_prompt" name="prompt_template"></textarea>
+      <div class="row">
+        <div style="flex:1"><label for="f_min">Interval min (minutes)</label><input id="f_min" name="interval_min_minutes" type="number" min="5"></div>
+        <div style="flex:1"><label for="f_max">Interval max (minutes)</label><input id="f_max" name="interval_max_minutes" type="number" min="5"></div>
+        <div style="flex:1"><label for="f_cap">Max posts / day</label><input id="f_cap" name="max_posts_per_day" type="number" min="1"></div>
+      </div>
+      <div class="row" style="margin-top:14px"><button id="saveBtn" type="submit">Save settings</button><span id="saveMsg" class="muted"></span></div>
+    </form>
+  </section>
+</main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const key = () => sessionStorage.getItem('adminKey') || '';
+function headers(extra){ return Object.assign({'X-Admin-Key': key()}, extra||{}); }
+async function api(path, opts){
+  const r = await fetch(path, Object.assign({headers: headers({'Content-Type':'application/json'})}, opts||{}));
+  const t = await r.text(); let j=null; try{ j=JSON.parse(t); }catch(e){}
+  if(!r.ok) throw new Error((j&&j.detail)||t||('HTTP '+r.status));
+  return j;
+}
+function showApp(){ $('loginScreen').style.display='none'; $('appScreen').style.display='block'; refreshAll(); }
+function fmtTime(s){ if(!s) return '—'; return new Date(s).toLocaleString(); }
+function countdown(next){ if(!next) return '—'; const d=Math.max(0, new Date(next)-Date.now()); const m=Math.floor(d/60000); if(m>=60) return Math.floor(m/60)+'h '+ (m%60)+'m'; return m+'m'; }
+
+async function refreshAll(){
+  try{
+    const [st, stats, posts, logs, imgs] = await Promise.all([
+      api('/api/status'), api('/api/stats'), api('/api/posts?limit=50'), api('/api/logs?limit=100'), api('/api/images')
+    ]);
+    const pill=$('statusPill'); pill.textContent = st.status==='running'?'● Running':st.status==='error'?'● Error':'○ Stopped';
+    pill.className='pill '+st.status;
+    $('stepText').textContent = st.current_step ? ('· '+st.current_step) : '';
+    $('statusLine').textContent = (st.last_error?('Last error: '+st.last_error+' · ':'')+'Started: '+fmtTime(st.started_at)+' · Last post: '+fmtTime(st.last_post_at));
+    $('statTotal').textContent=stats.total_posts; $('statOk').textContent=stats.success;
+    $('statFail').textContent=stats.failed; $('statImages').textContent=stats.images_uploaded;
+    $('statToday').textContent=stats.posts_today; $('statNext').textContent=countdown(st.next_post_at);
+    $('deckInfo').textContent='Deck remaining: '+st.deck_remaining+' / '+st.images_count;
+    const pb=$('postsBody');
+    pb.innerHTML = posts.length ? '' : '<tr><td colspan="5" class="muted">No posts yet.</td></tr>';
+    posts.forEach(p=>{
+      const tr=document.createElement('tr');
+      const link = p.post_url ? '<a href="'+p.post_url+'" target="_blank" rel="noopener">View ↗</a>' : '—';
+      const thumb = p.image_filename ? '<img src="/api/images/'+encodeURIComponent(p.image_filename)+'" alt="">' : '—';
+      tr.innerHTML='<td>'+fmtTime(p.created_at)+'</td><td></td><td>'+thumb+'</td><td>'+p.status+(p.error?' — '+p.error:'')+'</td><td>'+link+'</td>';
+      tr.children[1].textContent=p.text||'';
+      pb.appendChild(tr);
+    });
+    const lg=$('logs');
+    lg.innerHTML='';
+    logs.forEach(l=>{ const d=document.createElement('div'); d.className=l.level; d.textContent=fmtTime(l.created_at)+' ['+l.level+'] '+l.message; lg.appendChild(d); });
+    const g=$('gallery'); g.innerHTML='';
+    imgs.forEach(im=>{
+      const fig=document.createElement('figure');
+      const img=document.createElement('img'); img.src='/api/images/'+encodeURIComponent(im.filename); img.alt=im.filename;
+      const cap=document.createElement('figcaption'); cap.textContent=im.filename+' · used '+im.used_count+'×';
+      const del=document.createElement('button'); del.textContent='Delete'; del.className='ghost'; del.dataset.filename=im.filename;
+      del.addEventListener('click', async ()=>{ if(!confirm('Delete '+im.filename+'?')) return; await api('/api/images/'+encodeURIComponent(im.filename), {method:'DELETE'}); refreshAll(); });
+      cap.appendChild(document.createElement('br')); cap.appendChild(del);
+      fig.appendChild(img); fig.appendChild(cap); g.appendChild(fig);
+    });
+  }catch(e){ if(e.message==='unauthorized'){ doLogout(); } }
+}
+async function loadSettings(){
+  try{ const s=await api('/api/settings');
+    $('f_handle').value=s.bluesky_handle||''; $('f_pds').value=s.pds_url||'';
+    $('f_llmbase').value=s.llm_base_url||''; $('f_llmmodel').value=s.llm_model||'';
+    $('f_blog').value=s.blog_url||''; $('f_niche').value=s.niche||'';
+    $('f_topics').value=s.topics||''; $('f_prompt').value=s.prompt_template||'';
+    $('f_min').value=s.interval_min_minutes||60; $('f_max').value=s.interval_max_minutes||120; $('f_cap').value=s.max_posts_per_day||6;
+  }catch(e){}
+}
+function doLogout(){ sessionStorage.removeItem('adminKey'); $('appScreen').style.display='none'; $('loginScreen').style.display='block'; }
+
+document.addEventListener('DOMContentLoaded', ()=>{
+  if(key()){ showApp(); loadSettings(); }
+  $('loginBtn').addEventListener('click', async ()=>{
+    const k=$('loginKey').value.trim(); if(!k) return;
+    const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:k})});
+    if(r.ok){ sessionStorage.setItem('adminKey', k); $('loginErr').textContent=''; showApp(); loadSettings(); }
+    else $('loginErr').textContent='Wrong key.';
+  });
+  $('loginKey').addEventListener('keydown', e=>{ if(e.key==='Enter') $('loginBtn').click(); });
+  $('logoutBtn').addEventListener('click', doLogout);
+  $('startBtn').addEventListener('click', async ()=>{ try{ await api('/api/start',{method:'POST'}); }catch(e){ alert(e.message); } refreshAll(); });
+  $('stopBtn').addEventListener('click', async ()=>{ try{ await api('/api/stop',{method:'POST'}); }catch(e){ alert(e.message); } refreshAll(); });
+  $('testLlmBtn').addEventListener('click', async ()=>{ const o=$('testOut'); o.style.display='block'; o.textContent='Testing LLM…'; try{ const j=await api('/api/test/llm',{method:'POST'}); o.textContent='Topic: '+j.topic+'\nCaption ('+j.chars+' chars):\n'+j.caption; }catch(e){ o.textContent='Error: '+e.message; } });
+  $('testBskyBtn').addEventListener('click', async ()=>{ const o=$('testOut'); o.style.display='block'; o.textContent='Testing Bluesky…'; try{ const j=await api('/api/test/bluesky',{method:'POST'}); o.textContent='Bluesky login OK\nHandle: '+j.handle+'\nDID: '+j.did; }catch(e){ o.textContent='Error: '+e.message; } });
+  $('dryRunBtn').addEventListener('click', async ()=>{ const o=$('testOut'); o.style.display='block'; o.textContent='Dry-run…'; try{ const j=await api('/api/test/dry-run',{method:'POST'}); o.textContent='DRY-RUN — nothing posted.\nTopic: '+j.topic+'\nImage: '+(j.image||'none')+'\nCaption ('+j.chars+' chars):\n'+j.caption; }catch(e){ o.textContent='Error: '+e.message; } });
+  $('uploadBtn').addEventListener('click', async ()=>{
+    const files=$('imgInput').files; if(!files.length){ alert('Choose images first'); return; }
+    const fd=new FormData(); for(const f of files) fd.append('files', f);
+    const r=await fetch('/api/images',{method:'POST',headers:{'X-Admin-Key':key()},body:fd});
+    if(!r.ok){ alert('Upload failed: '+await r.text()); return; }
+    $('imgInput').value=''; refreshAll();
+  });
+  $('settingsForm').addEventListener('submit', async e=>{
+    e.preventDefault();
+    const data={};
+    new FormData(e.target).forEach((v,k)=>{ data[k]=v; });
+    // masked secret placeholders mean "keep saved value" — send empty so backend keeps it
+    if(data.bluesky_app_password && data.bluesky_app_password.startsWith('••••')) data.bluesky_app_password='';
+    if(data.llm_api_key && data.llm_api_key.startsWith('••••')) data.llm_api_key='';
+    try{ await api('/api/settings',{method:'POST',body:JSON.stringify(data)}); $('saveMsg').textContent='Saved ✓'; }
+    catch(err){ $('saveMsg').textContent='Error: '+err.message; }
+  });
+  setInterval(()=>{ if(key()) refreshAll(); }, 5000);
+});
+</script>
+</body>
+</html>

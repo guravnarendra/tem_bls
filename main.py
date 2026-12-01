@@ -4,10 +4,18 @@ Flow: LLM (OpenAI-compatible, TokenHarbor default) writes a caption ->
 one random image is picked from a shuffled deck (no repeat until all
 used, then reshuffle) -> post text + image to Bluesky via AT Protocol
 -> wait a random interval -> repeat until manual Stop or fatal error.
+
+Config is ENV-FIRST: every credential/setting can come from environment
+variables (Railway Variables), which take precedence over values saved
+in the SQLite DB via the UI, which in turn take precedence over built-in
+defaults. On boot the DB is seeded from env so the effective settings
+always reflect env. See .env.example for the full variable list.
+Never log secret values.
 """
 import asyncio
 import io
 import json
+import logging
 import os
 import random
 import re
@@ -17,7 +25,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
@@ -37,22 +45,85 @@ if not ADMIN_MASTER_KEY:
     print("WARNING: ADMIN_MASTER_KEY not set — using dev fallback 'admin123'. "
           "Set ADMIN_MASTER_KEY in Railway env vars before going live.")
 
-DEFAULT_SETTINGS = {
-    "bluesky_handle": "",
-    "bluesky_app_password": "",
-    "pds_url": "https://bsky.social",
-    "llm_base_url": "https://api.tokenharbor.ai/v1",
-    "llm_model": "mimo-v2.6-flash:free",
-    "llm_api_key": "",
-    "blog_url": "",
-    "niche": "AI tools, AI reels, make money online",
-    "topics": "AI tools for creators\nHow to make Hindi AI reels\nFree AI image/video tools\nMake money online with AI\nAI automation tips\nBest AI tools 2026",
-    "prompt_template": "You write short, punchy Bluesky posts for a creator in the niche: {niche}. Keep it useful, specific and human. No clickbait, no emojis spam.",
-    "interval_min_minutes": "60",
-    "interval_max_minutes": "120",
-    "max_posts_per_day": "6",
-}
-SECRET_KEYS = {"bluesky_app_password", "llm_api_key"}
+# Never let an admin key leak into uvicorn access logs via the
+# GET /api/images/{filename}?key=... query param.
+class _RedactKeyFilter(logging.Filter):
+    def filter(self, record):
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return True
+        if "key=" in msg:
+            record.msg = re.sub(r"(key=)[^&\s]*", r"\1[redacted]", msg)
+            record.args = ()
+        return True
+
+logging.getLogger("uvicorn.access").addFilter(_RedactKeyFilter())
+
+# ------------------------------------------------------- env-first config --
+# Each entry: settings key, env var names in priority order (first set wins),
+# built-in default, whether the value is a secret (masked in API responses).
+ENV_FIELDS = [
+    {"key": "llm_api_key", "env": ["LLM_API_KEY", "TOKENHARBOR_API_KEY"],
+     "default": "", "secret": True},
+    {"key": "llm_base_url", "env": ["LLM_BASE_URL"],
+     "default": "https://api.tokenharbor.ai/v1", "secret": False},
+    {"key": "llm_model", "env": ["LLM_MODEL"],
+     "default": "mimo-v2.6-flash:free", "secret": False},
+    {"key": "bluesky_handle", "env": ["BLUESKY_HANDLE", "BLUESKY_USERNAME"],
+     "default": "", "secret": False},
+    {"key": "bluesky_app_password", "env": ["BLUESKY_APP_PASSWORD"],
+     "default": "", "secret": True},
+    {"key": "blog_url", "env": ["BLOGGER_URL", "BLOG_URL", "BLOGGER_DEFAULT_LINK"],
+     "default": "", "secret": False},
+    {"key": "pds_url", "env": ["PDS_URL"],
+     "default": "https://bsky.social", "secret": False},
+    {"key": "niche", "env": ["NICHE"],
+     "default": "AI tools, AI reels, make money online", "secret": False},
+    {"key": "topics", "env": ["TOPICS"],
+     "default": ("AI tools for creators\nHow to make Hindi AI reels\n"
+                 "Free AI image/video tools\nMake money online with AI\n"
+                 "AI automation tips\nBest AI tools 2026"),
+     "secret": False},
+    {"key": "interval_min_minutes", "env": ["INTERVAL_MIN_MINUTES"],
+     "default": "60", "secret": False},
+    {"key": "interval_max_minutes", "env": ["INTERVAL_MAX_MINUTES"],
+     "default": "120", "secret": False},
+    {"key": "max_posts_per_day", "env": ["MAX_POSTS_PER_DAY"],
+     "default": "6", "secret": False},
+]
+ENV_FIELD_BY_KEY = {f["key"]: f for f in ENV_FIELDS}
+SECRET_KEYS = {f["key"] for f in ENV_FIELDS if f["secret"]}
+
+DEFAULT_SETTINGS = {f["key"]: f["default"] for f in ENV_FIELDS}
+DEFAULT_SETTINGS["prompt_template"] = (
+    "You write short, punchy Bluesky posts for a creator in the niche: {niche}. "
+    "Keep it useful, specific and human. No clickbait, no emojis spam.")
+
+def _normalize_env_value(key: str, value: str) -> str:
+    """Normalise an env value for a settings key. TOPICS accepts newlines
+    (real or literal \\n) or | as separators."""
+    v = value.strip()
+    if key == "topics":
+        v = v.replace("\\n", "\n").replace("|", "\n")
+        lines = [ln.strip() for ln in v.splitlines() if ln.strip()]
+        return "\n".join(lines)
+    return v
+
+def env_value_for(key: str):
+    """Raw env value for a settings key (first alias that is set), or None.
+    Returns the value already normalised. Never logs the value."""
+    field = ENV_FIELD_BY_KEY.get(key)
+    if not field:
+        return None
+    for name in field["env"]:
+        raw = os.environ.get(name, "")
+        if raw.strip():
+            return _normalize_env_value(key, raw)
+    return None
+
+def env_source_count() -> int:
+    return sum(1 for f in ENV_FIELDS if env_value_for(f["key"]) is not None)
 
 # ---------------------------------------------------------------- DB ----
 def db():
@@ -70,32 +141,86 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, level TEXT, message TEXT)""")
         for k, v in DEFAULT_SETTINGS.items():
             c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
-init_db()
 
-def get_settings(masked=False):
+def seed_db_from_env():
+    """On boot, copy every env-sourced setting into the DB so the stored
+    settings always reflect env. Env wins over any previously saved DB value."""
+    env_vals = {f["key"]: env_value_for(f["key"]) for f in ENV_FIELDS}
+    env_vals = {k: v for k, v in env_vals.items() if v is not None}
+    if not env_vals:
+        return
+    with db() as c:
+        for k, v in env_vals.items():
+            c.execute("INSERT INTO settings(key,value) VALUES(?,?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
+
+init_db()
+seed_db_from_env()
+
+def get_db_settings():
+    """Raw settings as stored in SQLite (defaults filled in). Not effective
+    settings — use get_effective_settings() for credentials."""
     with db() as c:
         rows = c.execute("SELECT key, value FROM settings").fetchall()
     s = {r["key"]: r["value"] for r in rows}
     for k, v in DEFAULT_SETTINGS.items():
         s.setdefault(k, v)
-    if masked:
-        for k in SECRET_KEYS:
-            v = s.get(k, "")
-            s[k] = ("••••" + v[-4:]) if len(v) > 4 else ("••••" if v else "")
     return s
 
+def get_effective_settings():
+    """Effective settings with precedence ENV > DB > defaults. This is the
+    ONLY source of credentials for the loop, start validation, test
+    endpoints and the LLM/Bluesky clients. Never use raw DB settings
+    alone for creds."""
+    s = get_db_settings()
+    for f in ENV_FIELDS:
+        v = env_value_for(f["key"])
+        if v is not None:
+            s[f["key"]] = v
+    return s
+
+def mask_secret(v: str) -> str:
+    if not v:
+        return ""
+    return ("••••" + v[-4:]) if len(v) > 4 else "••••"
+
+def get_settings_view():
+    """Per-field view for GET /api/settings: every field as
+    {"value": <masked for secrets as ••••last4, plain otherwise; "" if unset>,
+     "source": "env" | "db" | "default", "env_set": bool}."""
+    db_s = get_db_settings()
+    view = {}
+    for k, default in DEFAULT_SETTINGS.items():
+        env_v = env_value_for(k)
+        if env_v is not None:
+            value, source, env_set = env_v, "env", True
+        elif db_s.get(k, default) != default:
+            value, source, env_set = db_s[k], "db", False
+        else:
+            value, source, env_set = default, "default", False
+        if k in SECRET_KEYS:
+            value = mask_secret(value)
+        view[k] = {"value": value, "source": source, "env_set": env_set}
+    return view
+
 def save_settings(data: dict):
+    """Save DB settings. NEVER overwrites an env-sourced field — payload
+    values for env fields are ignored. Returns the list of ignored env
+    field keys. Secrets: a masked placeholder (••••...) or "" means
+    'unchanged' and never wipes an existing secret."""
+    ignored = []
     with db() as c:
         for k, v in data.items():
             if k not in DEFAULT_SETTINGS:
                 continue
-            # masked placeholder sent back by the UI means "unchanged"
+            if env_value_for(k) is not None:
+                ignored.append(k)
+                continue
             if k in SECRET_KEYS and (v in ("••••", "") or (isinstance(v, str) and v.startswith("••••"))):
-                # "" from UI also means unchanged only when a value already exists;
-                # empty string is treated as unchanged to avoid wiping a secret by accident.
                 continue
             c.execute("INSERT INTO settings(key,value) VALUES(?,?) "
                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, str(v)))
+    return ignored
 
 def log(level: str, message: str):
     now = datetime.now(timezone.utc).isoformat()
@@ -139,6 +264,11 @@ def get_stats():
 # ---------------------------------------------------------------- auth ---
 def check_admin(x_admin_key: str | None = Header(default=None)):
     if x_admin_key != ADMIN_MASTER_KEY:
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+def check_admin_key(key: str | None):
+    """Shared check for endpoints that accept the key via header or query."""
+    if key != ADMIN_MASTER_KEY:
         raise HTTPException(status_code=401, detail="unauthorized")
 
 # ------------------------------------------------------------- state -----
@@ -332,14 +462,14 @@ async def sleep_check_stop(seconds: float):
 
 async def run_loop():
     global loop_task
-    settings = get_settings()
+    settings = get_effective_settings()
     state.update({"running": True, "status": "running",
                   "started_at": datetime.now(timezone.utc).isoformat(),
                   "last_error": "", "current_step": "starting"})
     log("info", "Loop started")
     try:
         while not stop_event.is_set():
-            settings = get_settings()
+            settings = get_effective_settings()
             # daily cap
             stats = get_stats()
             cap = int(settings.get("max_posts_per_day") or 6)
@@ -456,14 +586,41 @@ async def login(payload: dict):
 @app.get("/api/settings")
 async def api_get_settings(x_admin_key: str | None = Header(default=None)):
     check_admin(x_admin_key)
-    return get_settings(masked=True)
+    view = get_settings_view()
+    # Per-field objects at top level AND under "fields" (same shape).
+    return {"fields": view, **view}
 
 @app.post("/api/settings")
 async def api_save_settings(payload: dict, x_admin_key: str | None = Header(default=None)):
     check_admin(x_admin_key)
-    save_settings(payload)
-    log("info", "Settings saved")
-    return {"ok": True, "settings": get_settings(masked=True)}
+    ignored = save_settings(payload)
+    view = get_settings_view()
+    note = ""
+    if ignored:
+        note = ("Ignored env-sourced fields (set in Railway Variables, "
+                "cannot be changed from Settings): " + ", ".join(sorted(ignored)))
+        log("info", f"Settings saved; ignored env fields: {', '.join(sorted(ignored))}")
+    else:
+        log("info", "Settings saved")
+    return {"ok": True, "ignored_env_fields": ignored, "note": note,
+            "fields": view, **view}
+
+@app.get("/api/env-status")
+async def api_env_status(x_admin_key: str | None = Header(default=None)):
+    """Booleans only — never returns or logs any secret value."""
+    check_admin(x_admin_key)
+    return {
+        "admin_key_set": not DEV_MODE,
+        "llm_api_key_set": env_value_for("llm_api_key") is not None,
+        "llm_base_url_set": env_value_for("llm_base_url") is not None,
+        "llm_model_set": env_value_for("llm_model") is not None,
+        "bluesky_handle_set": env_value_for("bluesky_handle") is not None,
+        "bluesky_app_password_set": env_value_for("bluesky_app_password") is not None,
+        "blogger_url_set": env_value_for("blog_url") is not None,
+        "pds_url_set": env_value_for("pds_url") is not None,
+        "images_count": len(list_images()),
+        "env_source_count": env_source_count(),
+    }
 
 @app.get("/api/status")
 async def api_status(x_admin_key: str | None = Header(default=None)):
@@ -476,13 +633,19 @@ async def api_start(x_admin_key: str | None = Header(default=None)):
     check_admin(x_admin_key)
     if state["running"]:
         return {"ok": True, "message": "already running"}
-    settings = get_settings()
-    if not settings["bluesky_handle"] or not settings["bluesky_app_password"]:
-        raise HTTPException(status_code=400, detail="Set Bluesky handle + App Password in Settings first")
+    settings = get_effective_settings()
     if not settings["llm_api_key"]:
-        raise HTTPException(status_code=400, detail="Set LLM API key in Settings first")
+        raise HTTPException(status_code=400,
+                            detail="LLM_API_KEY missing — set it in Railway Variables or Settings")
+    if not settings["bluesky_handle"]:
+        raise HTTPException(status_code=400,
+                            detail="BLUESKY_HANDLE missing — set it in Railway Variables or Settings")
+    if not settings["bluesky_app_password"]:
+        raise HTTPException(status_code=400,
+                            detail="BLUESKY_APP_PASSWORD missing — set it in Railway Variables or Settings")
     if not list_images():
-        raise HTTPException(status_code=400, detail="Upload at least 1 image first")
+        raise HTTPException(status_code=400,
+                            detail="No images uploaded — upload 10-15 images first")
     try:
         await bsky_login(settings, force=True)
     except Exception as e:
@@ -510,9 +673,10 @@ async def api_stop(x_admin_key: str | None = Header(default=None)):
 @app.post("/api/test/llm")
 async def api_test_llm(x_admin_key: str | None = Header(default=None)):
     check_admin(x_admin_key)
-    settings = get_settings()
+    settings = get_effective_settings()
     if not settings["llm_api_key"]:
-        raise HTTPException(status_code=400, detail="Set LLM API key in Settings first")
+        raise HTTPException(status_code=400,
+                            detail="LLM_API_KEY missing — set it in Railway Variables or Settings")
     topics = [t.strip() for t in settings["topics"].splitlines() if t.strip()]
     topic = random.choice(topics) if topics else settings["niche"]
     try:
@@ -526,9 +690,10 @@ async def api_test_llm(x_admin_key: str | None = Header(default=None)):
 @app.post("/api/test/bluesky")
 async def api_test_bluesky(x_admin_key: str | None = Header(default=None)):
     check_admin(x_admin_key)
-    settings = get_settings()
+    settings = get_effective_settings()
     if not settings["bluesky_handle"] or not settings["bluesky_app_password"]:
-        raise HTTPException(status_code=400, detail="Set Bluesky handle + App Password in Settings first")
+        raise HTTPException(status_code=400,
+                            detail="BLUESKY_HANDLE missing — set it in Railway Variables or Settings")
     try:
         sess = await bsky_login(settings, force=True)
     except Exception as e:
@@ -539,9 +704,10 @@ async def api_test_bluesky(x_admin_key: str | None = Header(default=None)):
 @app.post("/api/test/dry-run")
 async def api_test_dry_run(x_admin_key: str | None = Header(default=None)):
     check_admin(x_admin_key)
-    settings = get_settings()
+    settings = get_effective_settings()
     if not settings["llm_api_key"]:
-        raise HTTPException(status_code=400, detail="Set LLM API key in Settings first")
+        raise HTTPException(status_code=400,
+                            detail="LLM_API_KEY missing — set it in Railway Variables or Settings")
     topics = [t.strip() for t in settings["topics"].splitlines() if t.strip()]
     topic = random.choice(topics) if topics else settings["niche"]
     try:
@@ -614,8 +780,15 @@ async def api_delete_image(filename: str, x_admin_key: str | None = Header(defau
     return {"ok": True}
 
 @app.get("/api/images/{filename}")
-async def api_serve_image(filename: str, x_admin_key: str | None = Header(default=None)):
-    check_admin(x_admin_key)
+async def api_serve_image(filename: str, request: Request,
+                          x_admin_key: str | None = Header(default=None),
+                          key: str | None = Query(default=None)):
+    # This is the ONLY endpoint that accepts ?key=<admin key> as a query
+    # param (so <img> tags can load images without a header). Header auth
+    # still works. The key is never logged — see _RedactKeyFilter above,
+    # and this handler logs nothing about the request.
+    if x_admin_key != ADMIN_MASTER_KEY and key != ADMIN_MASTER_KEY:
+        raise HTTPException(status_code=401, detail="unauthorized")
     path = IMAGES_DIR / Path(filename).name
     if not path.exists():
         raise HTTPException(status_code=404, detail="not found")
@@ -630,6 +803,7 @@ async def root():
 @app.on_event("startup")
 async def startup():
     init_db()
+    seed_db_from_env()
     if DEV_MODE:
         log("warning", "ADMIN_MASTER_KEY not set — running with dev fallback key")
     log("info", "Bluesky Auto-Poster started")

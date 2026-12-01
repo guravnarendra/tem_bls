@@ -30,6 +30,7 @@ section h2{margin:0 0 12px;font-size:16px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
 input,textarea,select{width:100%;background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:9px 10px;font:inherit}
+input:disabled,textarea:disabled{background:#16202f;color:#7d8ea6;cursor:not-allowed}
 textarea{min-height:90px;resize:vertical}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
@@ -45,6 +46,29 @@ td img{width:64px;height:64px;object-fit:cover;border-radius:8px}
 #loginScreen{max-width:420px;margin:80px auto;padding:24px}
 #appScreen{display:none}
 pre{white-space:pre-wrap;word-break:break-word;background:var(--card2);padding:10px;border-radius:8px;font-size:13px}
+/* --- v2: env status panel --- */
+.envgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
+.envrow{display:flex;align-items:center;gap:8px;background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px}
+.dot{width:10px;height:10px;border-radius:50%;flex:none}
+.dot.ok{background:var(--green)}
+.dot.bad{background:var(--red)}
+.envrow .lbl{font-weight:600}
+.envrow .hint{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{margin-left:auto;flex:none;font-size:10px;font-weight:800;letter-spacing:.04em;padding:2px 7px;border-radius:999px;text-transform:uppercase}
+.badge.env{background:rgba(34,197,94,.18);color:#4ade80;border:1px solid rgba(34,197,94,.4)}
+.badge.db{background:#1e293b;color:#cbd5e1;border:1px solid var(--line)}
+.badge.missing{background:rgba(239,68,68,.18);color:#fca5a5;border:1px solid rgba(239,68,68,.4)}
+.badge.default{background:#1e293b;color:#94a3b8;border:1px solid var(--line)}
+/* --- v2: field rows with source badges --- */
+.field-head{display:flex;align-items:baseline;gap:8px;margin:10px 0 4px}
+.field-head label{margin:0;flex:1}
+.field-head .badge{margin-left:0}
+.env-note{font-size:12px;color:#4ade80;margin:2px 0 0}
+/* --- v2: last-error banner --- */
+#errorBanner{display:none;background:rgba(239,68,68,.14);border:1px solid var(--red);border-radius:12px;padding:14px 16px;margin:14px 0}
+#errorBanner h2{margin:0 0 6px;color:#fca5a5;font-size:15px}
+#errorBanner p{margin:4px 0;font-size:13px}
+#errorBanner .fix{color:#fecaca}
 @media(max-width:640px){.card .big{font-size:20px}table{font-size:12px}}
 </style>
 </head>
@@ -69,6 +93,18 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--card2);padding:1
   <button id="logoutBtn" class="ghost">Logout</button>
 </header>
 <main>
+  <div id="errorBanner" role="alert">
+    <h2>⚠️ Poster stopped — last error</h2>
+    <p id="errorText"></p>
+    <p class="fix" id="errorHint"></p>
+  </div>
+
+  <section>
+    <h2>🔌 Connection &amp; environment</h2>
+    <p class="muted" id="envSummary">Checking credentials…</p>
+    <div class="envgrid" id="envGrid"></div>
+  </section>
+
   <div class="grid">
     <div class="card"><h3>Total posts</h3><div class="big" id="statTotal">0</div></div>
     <div class="card"><h3>Success</h3><div class="big" id="statOk" style="color:var(--green)">0</div></div>
@@ -96,6 +132,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--card2);padding:1
       <button id="uploadBtn">Upload</button>
     </div>
     <p class="muted">Deck: images are shuffled, no repeat until all are used, then reshuffled. <span id="deckInfo"></span></p>
+    <p class="muted">⚠️ On Railway, uploaded images are lost on redeploy unless a Volume is attached to <code>/app/data</code> — see README.</p>
     <div class="gallery" id="gallery"></div>
   </section>
 
@@ -113,30 +150,62 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--card2);padding:1
   <section>
     <h2>⚙️ Settings</h2>
     <form id="settingsForm">
-      <label for="f_handle">Bluesky handle (e.g. you.bsky.social)</label>
+      <div class="field-head"><label for="f_handle">Bluesky handle (e.g. you.bsky.social)</label><span class="badge db" id="b_handle">DB</span></div>
       <input id="f_handle" name="bluesky_handle">
-      <label for="f_pass">Bluesky App Password (Settings → Privacy and security → App passwords)</label>
+      <p class="env-note" id="n_handle" style="display:none">Set in Railway Variables — change it there.</p>
+
+      <div class="field-head"><label for="f_pass">Bluesky App Password (Settings → Privacy and security → App passwords)</label><span class="badge db" id="b_pass">DB</span></div>
       <input id="f_pass" name="bluesky_app_password" type="password" placeholder="•••• — leave as-is to keep saved value">
-      <label for="f_pds">PDS URL</label>
+      <p class="env-note" id="n_pass" style="display:none">Set in Railway Variables — change it there.</p>
+
+      <div class="field-head"><label for="f_pds">PDS URL</label><span class="badge db" id="b_pds">DB</span></div>
       <input id="f_pds" name="pds_url">
-      <label for="f_llmbase">LLM base URL</label>
+      <p class="env-note" id="n_pds" style="display:none">Set in Railway Variables — change it there.</p>
+
+      <div class="field-head"><label for="f_llmbase">LLM base URL</label><span class="badge db" id="b_llmbase">DB</span></div>
       <input id="f_llmbase" name="llm_base_url">
-      <label for="f_llmmodel">LLM model</label>
+      <p class="env-note" id="n_llmbase" style="display:none">Set in Railway Variables — change it there.</p>
+
+      <div class="field-head"><label for="f_llmmodel">LLM model</label><span class="badge db" id="b_llmmodel">DB</span></div>
       <input id="f_llmmodel" name="llm_model">
-      <label for="f_llmkey">LLM API key</label>
+      <p class="env-note" id="n_llmmodel" style="display:none">Set in Railway Variables — change it there.</p>
+
+      <div class="field-head"><label for="f_llmkey">LLM API key</label><span class="badge db" id="b_llmkey">DB</span></div>
       <input id="f_llmkey" name="llm_api_key" type="password" placeholder="•••• — leave as-is to keep saved value">
-      <label for="f_blog">Blog URL (optional — appended only if caption + link ≤ 290 chars)</label>
+      <p class="env-note" id="n_llmkey" style="display:none">Set in Railway Variables — change it there.</p>
+
+      <div class="field-head"><label for="f_blog">Blog URL (optional — appended only if caption + link ≤ 290 chars)</label><span class="badge db" id="b_blog">DB</span></div>
       <input id="f_blog" name="blog_url">
-      <label for="f_niche">Niche</label>
+      <p class="env-note" id="n_blog" style="display:none">Set in Railway Variables — change it there.</p>
+
+      <div class="field-head"><label for="f_niche">Niche</label><span class="badge db" id="b_niche">DB</span></div>
       <input id="f_niche" name="niche">
-      <label for="f_topics">Topics (one per line — LLM picks one at random each cycle)</label>
+      <p class="env-note" id="n_niche" style="display:none">Set in Railway Variables — change it there.</p>
+
+      <div class="field-head"><label for="f_topics">Topics (one per line — LLM picks one at random each cycle)</label><span class="badge db" id="b_topics">DB</span></div>
       <textarea id="f_topics" name="topics"></textarea>
-      <label for="f_prompt">Prompt template (use {niche})</label>
+      <p class="env-note" id="n_topics" style="display:none">Set in Railway Variables — change it there.</p>
+
+      <div class="field-head"><label for="f_prompt">Prompt template (use {niche})</label><span class="badge db" id="b_prompt">DB</span></div>
       <textarea id="f_prompt" name="prompt_template"></textarea>
+      <p class="env-note" id="n_prompt" style="display:none">Set in Railway Variables — change it there.</p>
+
       <div class="row">
-        <div style="flex:1"><label for="f_min">Interval min (minutes)</label><input id="f_min" name="interval_min_minutes" type="number" min="5"></div>
-        <div style="flex:1"><label for="f_max">Interval max (minutes)</label><input id="f_max" name="interval_max_minutes" type="number" min="5"></div>
-        <div style="flex:1"><label for="f_cap">Max posts / day</label><input id="f_cap" name="max_posts_per_day" type="number" min="1"></div>
+        <div style="flex:1">
+          <div class="field-head"><label for="f_min">Interval min (minutes)</label><span class="badge db" id="b_min">DB</span></div>
+          <input id="f_min" name="interval_min_minutes" type="number" min="5">
+          <p class="env-note" id="n_min" style="display:none">Set in Railway Variables — change it there.</p>
+        </div>
+        <div style="flex:1">
+          <div class="field-head"><label for="f_max">Interval max (minutes)</label><span class="badge db" id="b_max">DB</span></div>
+          <input id="f_max" name="interval_max_minutes" type="number" min="5">
+          <p class="env-note" id="n_max" style="display:none">Set in Railway Variables — change it there.</p>
+        </div>
+        <div style="flex:1">
+          <div class="field-head"><label for="f_cap">Max posts / day</label><span class="badge db" id="b_cap">DB</span></div>
+          <input id="f_cap" name="max_posts_per_day" type="number" min="1">
+          <p class="env-note" id="n_cap" style="display:none">Set in Railway Variables — change it there.</p>
+        </div>
       </div>
       <div class="row" style="margin-top:14px"><button id="saveBtn" type="submit">Save settings</button><span id="saveMsg" class="muted"></span></div>
     </form>
@@ -154,9 +223,88 @@ async function api(path, opts){
   if(!r.ok) throw new Error((j&&j.detail)||t||('HTTP '+r.status));
   return j;
 }
-function showApp(){ $('loginScreen').style.display='none'; $('appScreen').style.display='block'; refreshAll(); }
+/* Images need ?key= — <img> tags send no headers, so header-only auth 401s every thumbnail. */
+function imgUrl(filename){ return '/api/images/'+encodeURIComponent(filename)+'?key='+encodeURIComponent(key()); }
+function showApp(){ $('loginScreen').style.display='none'; $('appScreen').style.display='block'; refreshAll(); loadSettings(); refreshEnv(); }
 function fmtTime(s){ if(!s) return '—'; return new Date(s).toLocaleString(); }
 function countdown(next){ if(!next) return '—'; const d=Math.max(0, new Date(next)-Date.now()); const m=Math.floor(d/60000); if(m>=60) return Math.floor(m/60)+'h '+ (m%60)+'m'; return m+'m'; }
+
+/* --- v2: normalize a settings field. New shape: {value, source, env_set}.
+   Old shape: plain string/number -> treat as {value, source:'db'}. --- */
+function normField(v){
+  if(v && typeof v==='object') return {value:(v.value==null?'':v.value), source:v.source||'db', envSet:!!v.env_set};
+  return {value:(v==null?'':v), source:'db', envSet:false};
+}
+function isMasked(v){ return typeof v==='string' && v.indexOf('•')===0; }
+
+/* --- v2: env / connection status panel (GET /api/env-status, booleans only) --- */
+const ENV_ROWS = [
+  {label:'LLM API key',        flag:'llm_api_key_set',        field:'llm_api_key',        secret:true},
+  {label:'LLM base URL',       flag:'llm_base_url_set',       field:'llm_base_url',       secret:false},
+  {label:'LLM model',          flag:'llm_model_set',          field:'llm_model',          secret:false},
+  {label:'Bluesky handle',     flag:'bluesky_handle_set',     field:'bluesky_handle',     secret:false},
+  {label:'Bluesky app password',flag:'bluesky_app_password_set',field:'bluesky_app_password',secret:true},
+  {label:'Blogger URL',        flag:'blogger_url_set',        field:'blog_url',           secret:false},
+  {label:'Admin key',          flag:'admin_key_set',          field:null,                 secret:true},
+  {label:'Images',             flag:null,                     field:null,                 secret:false, count:true}
+];
+let settingsCache = null; /* last GET /api/settings, for source badges in the env panel */
+async function refreshEnv(){
+  try{
+    const env = await api('/api/env-status');
+    const s = settingsCache || {};
+    const grid = $('envGrid'); grid.innerHTML='';
+    let setCount = 0, total = 0;
+    ENV_ROWS.forEach(row=>{
+      let isSet, hint, badge, badgeCls;
+      if(row.count){
+        const n = (typeof env.images_count==='number') ? env.images_count : 0;
+        isSet = n>0; hint = n+' uploaded'; badge = isSet ? 'DB' : 'MISSING'; badgeCls = isSet ? 'db' : 'missing';
+      } else {
+        isSet = !!env[row.flag]; total++;
+        if(isSet) setCount++;
+        const src = row.field ? normField(s[row.field]).source : 'env';
+        if(!isSet){ hint='not set'; badge='MISSING'; badgeCls='missing'; }
+        else if(row.secret){ hint='set (hidden)'; badge=(src==='env'?'ENV':'DB'); badgeCls=(src==='env'?'env':'db'); }
+        else { hint='set'; badge=(src==='env'?'ENV':'DB'); badgeCls=(src==='env'?'env':'db'); }
+      }
+      const div=document.createElement('div'); div.className='envrow';
+      const dot=document.createElement('span'); dot.className='dot '+(isSet?'ok':'bad');
+      const lbl=document.createElement('span'); lbl.className='lbl'; lbl.textContent=row.label;
+      const h=document.createElement('span'); h.className='hint'; h.textContent=hint;
+      const b=document.createElement('span'); b.className='badge '+badgeCls; b.textContent=badge;
+      div.appendChild(dot); div.appendChild(lbl); div.appendChild(h); div.appendChild(b);
+      grid.appendChild(div);
+    });
+    $('envSummary').textContent = setCount+' of '+total+' credentials set'
+      + (typeof env.env_source_count==='number' ? ' · '+env.env_source_count+' from Railway Variables' : '')
+      + (setCount<total ? ' — red rows need attention below.' : ' — all credentials present.');
+  }catch(e){ $('envSummary').textContent='Could not load env status: '+e.message; }
+}
+
+/* --- v2: last-error banner with a "what to fix" hint --- */
+function errorHint(msg){
+  const m=(msg||'').toLowerCase();
+  if(m.indexOf('llm_api_key')!==-1 || m.indexOf('llm api key')!==-1) return 'Fix: set LLM_API_KEY in Railway Variables or in Settings below, then Start again.';
+  if(m.indexOf('llm_base_url')!==-1 || m.indexOf('base url')!==-1) return 'Fix: set LLM_BASE_URL in Railway Variables or in Settings below, then Start again.';
+  if(m.indexOf('llm_model')!==-1 || m.indexOf('model')!==-1) return 'Fix: check LLM_MODEL in Railway Variables or in Settings below, then Start again.';
+  if(m.indexOf('app password')!==-1 || m.indexOf('bluesky_app_password')!==-1) return 'Fix: check the Bluesky app password in Railway Variables or in Settings below (Bluesky → Settings → Privacy and security → App passwords), then Start again.';
+  if(m.indexOf('handle')!==-1 || m.indexOf('bluesky')!==-1) return 'Fix: check the Bluesky handle and app password in Railway Variables or in Settings below, then Start again.';
+  if(m.indexOf('pds')!==-1) return 'Fix: check PDS_URL in Railway Variables or in Settings below, then Start again.';
+  if(m.indexOf('image')!==-1) return 'Fix: upload at least one image in the Images section below, then Start again.';
+  if(m.indexOf('429')!==-1 || m.indexOf('rate limit')!==-1) return 'Fix: the provider rate-limited the request — wait a while and Start again.';
+  return 'Fix: check the Settings below and the live logs for details, then Start again.';
+}
+function showErrorBanner(st){
+  const banner=$('errorBanner');
+  if(st.status==='error' && st.last_error){
+    banner.style.display='block';
+    $('errorText').textContent=st.last_error;
+    $('errorHint').textContent=errorHint(st.last_error);
+  } else {
+    banner.style.display='none';
+  }
+}
 
 async function refreshAll(){
   try{
@@ -166,7 +314,8 @@ async function refreshAll(){
     const pill=$('statusPill'); pill.textContent = st.status==='running'?'● Running':st.status==='error'?'● Error':'○ Stopped';
     pill.className='pill '+st.status;
     $('stepText').textContent = st.current_step ? ('· '+st.current_step) : '';
-    $('statusLine').textContent = (st.last_error?('Last error: '+st.last_error+' · ':'')+'Started: '+fmtTime(st.started_at)+' · Last post: '+fmtTime(st.last_post_at));
+    $('statusLine').textContent = (st.last_error ? ('Last error: '+st.last_error+' · ') : '')+'Started: '+fmtTime(st.started_at)+' · Last post: '+fmtTime(st.last_post_at);
+    showErrorBanner(st);
     $('statTotal').textContent=stats.total_posts; $('statOk').textContent=stats.success;
     $('statFail').textContent=stats.failed; $('statImages').textContent=stats.images_uploaded;
     $('statToday').textContent=stats.posts_today; $('statNext').textContent=countdown(st.next_post_at);
@@ -176,7 +325,7 @@ async function refreshAll(){
     posts.forEach(p=>{
       const tr=document.createElement('tr');
       const link = p.post_url ? '<a href="'+p.post_url+'" target="_blank" rel="noopener">View ↗</a>' : '—';
-      const thumb = p.image_filename ? '<img src="/api/images/'+encodeURIComponent(p.image_filename)+'" alt="">' : '—';
+      const thumb = p.image_filename ? '<img src="'+imgUrl(p.image_filename)+'" alt="">' : '—';
       tr.innerHTML='<td>'+fmtTime(p.created_at)+'</td><td></td><td>'+thumb+'</td><td>'+p.status+(p.error?' — '+p.error:'')+'</td><td>'+link+'</td>';
       tr.children[1].textContent=p.text||'';
       pb.appendChild(tr);
@@ -187,32 +336,82 @@ async function refreshAll(){
     const g=$('gallery'); g.innerHTML='';
     imgs.forEach(im=>{
       const fig=document.createElement('figure');
-      const img=document.createElement('img'); img.src='/api/images/'+encodeURIComponent(im.filename); img.alt=im.filename;
+      const img=document.createElement('img'); img.src=imgUrl(im.filename); img.alt=im.filename;
       const cap=document.createElement('figcaption'); cap.textContent=im.filename+' · used '+im.used_count+'×';
       const del=document.createElement('button'); del.textContent='Delete'; del.className='ghost'; del.dataset.filename=im.filename;
-      del.addEventListener('click', async ()=>{ if(!confirm('Delete '+im.filename+'?')) return; await api('/api/images/'+encodeURIComponent(im.filename), {method:'DELETE'}); refreshAll(); });
+      del.addEventListener('click', async ()=>{ if(!confirm('Delete '+im.filename+'?')) return; await api('/api/images/'+encodeURIComponent(im.filename), {method:'DELETE'}); refreshAll(); refreshEnv(); });
       cap.appendChild(document.createElement('br')); cap.appendChild(del);
       fig.appendChild(img); fig.appendChild(cap); g.appendChild(fig);
     });
   }catch(e){ if(e.message==='unauthorized'){ doLogout(); } }
 }
+
+/* --- v2: settings. Fills ALL fields incl. secrets (masked ••••last4 from the API).
+   Env-sourced fields are disabled with an ENV badge + helper note. --- */
+const FIELD_MAP = [
+  {api:'bluesky_handle',        el:'f_handle',  badge:'b_handle',  note:'n_handle',  secret:false},
+  {api:'bluesky_app_password',  el:'f_pass',    badge:'b_pass',    note:'n_pass',    secret:true},
+  {api:'pds_url',               el:'f_pds',     badge:'b_pds',     note:'n_pds',     secret:false},
+  {api:'llm_base_url',          el:'f_llmbase', badge:'b_llmbase', note:'n_llmbase', secret:false},
+  {api:'llm_model',             el:'f_llmmodel',badge:'b_llmmodel',note:'n_llmmodel',secret:false},
+  {api:'llm_api_key',           el:'f_llmkey',  badge:'b_llmkey',  note:'n_llmkey',  secret:true},
+  {api:'blog_url',              el:'f_blog',    badge:'b_blog',    note:'n_blog',    secret:false},
+  {api:'niche',                 el:'f_niche',   badge:'b_niche',   note:'n_niche',   secret:false},
+  {api:'topics',                el:'f_topics',  badge:'b_topics',  note:'n_topics',  secret:false},
+  {api:'prompt_template',       el:'f_prompt',  badge:'b_prompt',  note:'n_prompt',  secret:false},
+  {api:'interval_min_minutes',  el:'f_min',     badge:'b_min',     note:'n_min',     secret:false, num:true},
+  {api:'interval_max_minutes',  el:'f_max',     badge:'b_max',     note:'n_max',     secret:false, num:true},
+  {api:'max_posts_per_day',     el:'f_cap',     badge:'b_cap',     note:'n_cap',     secret:false, num:true}
+];
+const secretDirty = {}; /* api field -> true once the user actually typed a new secret */
+function setBadge(badgeEl, source, isSet){
+  if(!isSet){ badgeEl.textContent='MISSING'; badgeEl.className='badge missing'; return; }
+  if(source==='env'){ badgeEl.textContent='ENV'; badgeEl.className='badge env'; }
+  else if(source==='default'){ badgeEl.textContent='DEFAULT'; badgeEl.className='badge default'; }
+  else { badgeEl.textContent='DB'; badgeEl.className='badge db'; }
+}
+function wireSecret(input, apiName){
+  input.addEventListener('focus', ()=>{ if(!secretDirty[apiName]) input.value=''; });
+  input.addEventListener('input', ()=>{ secretDirty[apiName] = input.value.length>0; });
+  input.addEventListener('blur', ()=>{ if(!secretDirty[apiName]) input.value = input.dataset.masked || ''; });
+}
 async function loadSettings(){
-  try{ const s=await api('/api/settings');
-    $('f_handle').value=s.bluesky_handle||''; $('f_pds').value=s.pds_url||'';
-    $('f_llmbase').value=s.llm_base_url||''; $('f_llmmodel').value=s.llm_model||'';
-    $('f_blog').value=s.blog_url||''; $('f_niche').value=s.niche||'';
-    $('f_topics').value=s.topics||''; $('f_prompt').value=s.prompt_template||'';
-    $('f_min').value=s.interval_min_minutes||60; $('f_max').value=s.interval_max_minutes||120; $('f_cap').value=s.max_posts_per_day||6;
-  }catch(e){}
+  try{
+    const s=await api('/api/settings');
+    settingsCache = s;
+    FIELD_MAP.forEach(f=>{
+      const fld = normField(s[f.api]);
+      const input = $(f.el);
+      let val = fld.value;
+      if(f.api==='topics' && Array.isArray(val)) val = val.join('\n');
+      if(f.secret){
+        input.dataset.masked = (typeof val==='string') ? val : '';
+        secretDirty[f.api] = false;
+        input.value = input.dataset.masked; /* masked ••••last4 — user can SEE it is set */
+      } else if(f.num){
+        input.value = (val==='' || val==null) ? '' : val;
+      } else {
+        input.value = (typeof val==='string') ? val : (val==null ? '' : String(val));
+      }
+      const isSet = !(val==='' || val==null);
+      setBadge($(f.badge), fld.source, isSet);
+      const isEnv = fld.source==='env' || fld.envSet;
+      input.disabled = isEnv;
+      $(f.note).style.display = isEnv ? 'block' : 'none';
+    });
+    refreshEnv();
+  }catch(e){ /* keep form usable; env panel reports the failure */ }
 }
 function doLogout(){ sessionStorage.removeItem('adminKey'); $('appScreen').style.display='none'; $('loginScreen').style.display='block'; }
 
 document.addEventListener('DOMContentLoaded', ()=>{
-  if(key()){ showApp(); loadSettings(); }
+  wireSecret($('f_pass'), 'bluesky_app_password');
+  wireSecret($('f_llmkey'), 'llm_api_key');
+  if(key()){ showApp(); }
   $('loginBtn').addEventListener('click', async ()=>{
     const k=$('loginKey').value.trim(); if(!k) return;
     const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:k})});
-    if(r.ok){ sessionStorage.setItem('adminKey', k); $('loginErr').textContent=''; showApp(); loadSettings(); }
+    if(r.ok){ sessionStorage.setItem('adminKey', k); $('loginErr').textContent=''; showApp(); }
     else $('loginErr').textContent='Wrong key.';
   });
   $('loginKey').addEventListener('keydown', e=>{ if(e.key==='Enter') $('loginBtn').click(); });
@@ -227,16 +426,26 @@ document.addEventListener('DOMContentLoaded', ()=>{
     const fd=new FormData(); for(const f of files) fd.append('files', f);
     const r=await fetch('/api/images',{method:'POST',headers:{'X-Admin-Key':key()},body:fd});
     if(!r.ok){ alert('Upload failed: '+await r.text()); return; }
-    $('imgInput').value=''; refreshAll();
+    $('imgInput').value=''; refreshAll(); refreshEnv();
   });
   $('settingsForm').addEventListener('submit', async e=>{
     e.preventDefault();
     const data={};
-    new FormData(e.target).forEach((v,k)=>{ data[k]=v; });
-    // masked secret placeholders mean "keep saved value" — send empty so backend keeps it
-    if(data.bluesky_app_password && data.bluesky_app_password.startsWith('••••')) data.bluesky_app_password='';
-    if(data.llm_api_key && data.llm_api_key.startsWith('••••')) data.llm_api_key='';
-    try{ await api('/api/settings',{method:'POST',body:JSON.stringify(data)}); $('saveMsg').textContent='Saved ✓'; }
+    FIELD_MAP.forEach(f=>{
+      const fld = settingsCache ? normField(settingsCache[f.api]) : {source:'db', envSet:false};
+      if(fld.source==='env' || fld.envSet) return; /* backend ignores env fields — omit them */
+      const input=$(f.el);
+      if(f.secret){
+        /* masked placeholder (or untouched) = keep saved value; only a freshly typed value is sent */
+        data[f.api] = secretDirty[f.api] ? input.value : '';
+      } else if(f.num){
+        const n = parseInt(input.value, 10);
+        if(!isNaN(n)) data[f.api]=n;
+      } else {
+        data[f.api]=input.value;
+      }
+    });
+    try{ await api('/api/settings',{method:'POST',body:JSON.stringify(data)}); $('saveMsg').textContent='Saved ✓'; loadSettings(); }
     catch(err){ $('saveMsg').textContent='Error: '+err.message; }
   });
   setInterval(()=>{ if(key()) refreshAll(); }, 5000);
